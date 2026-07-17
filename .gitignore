@@ -1,6 +1,6 @@
 __pycache__/
 *.pyc
 dist/
-/tmp/
 .eggs/
 *.egg-info/
+.pytest_cache/

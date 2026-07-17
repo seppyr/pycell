@@ -111,6 +111,26 @@ def trace_module(module: str, argv: list[str] | None = None) -> TraceResult:
     return tracer.result
 
 
+def trace_pytest(pytest_args: list[str]) -> TraceResult:
+    """Run a pytest session under the profiler and return the live set.
+
+    pytest is imported *before* the tracer starts, so pytest itself and its
+    plugin machinery land in the baseline and are not treated as dependencies
+    of the traced program.
+    """
+    import pytest  # noqa: PLC0415 - deliberate: must precede the baseline
+
+    tracer = Tracer()
+    with tracer:
+        exit_code = pytest.main(list(pytest_args))
+    if exit_code != 0:
+        raise RuntimeError(
+            f"pycell: pytest workload failed (exit code {exit_code}); "
+            "refusing to bundle from a failing trace"
+        )
+    return tracer.result
+
+
 @dataclass
 class iter_live:  # noqa: N801 - kept as a tiny helper, lowercase by intent
     """Iterate live identities grouped by file (convenience for debugging)."""

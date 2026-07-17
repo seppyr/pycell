@@ -11,17 +11,18 @@ Pipeline:
 
 from .bundler import BundleReport, build_bundle
 from .stripper import StripResult, strip_source
-from .tracer import TraceResult, Tracer, trace_module, trace_script
+from .tracer import TraceResult, Tracer, trace_module, trace_pytest, trace_script
 
 __all__ = [
     "Tracer",
     "TraceResult",
     "trace_script",
     "trace_module",
+    "trace_pytest",
     "strip_source",
     "StripResult",
     "build_bundle",
     "BundleReport",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

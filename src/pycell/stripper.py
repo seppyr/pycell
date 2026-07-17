@@ -3,7 +3,7 @@
 Given a source file and the set of ``(first_line, qualname)`` pairs that were
 observed live during tracing, we parse the module, walk every function
 definition, and -- for any function never entered -- swap its body for a stub
-that raises :class:`StubbedFunctionError` if it is ever called.
+that raises :class:`RuntimeError` if it is ever called.
 
 Design choices that keep this safe:
 
@@ -93,7 +93,12 @@ class _Stripper(ast.NodeTransformer):
     def _process(self, node):  # noqa: ANN001
         self.generic_visit(node)  # descend first (handle nested defs)
         qual = self.qualnames.get(node, node.name)
-        if (node.lineno, qual) in self.live:
+        # For decorated functions co_firstlineno points at the first decorator
+        # line, not the `def` line -- mirror that when matching the trace.
+        lineno = node.lineno
+        if node.decorator_list:
+            lineno = min(d.lineno for d in node.decorator_list)
+        if (lineno, qual) in self.live:
             self.kept += 1
             return node
         self.stubbed += 1
@@ -107,6 +112,30 @@ class _Stripper(ast.NodeTransformer):
         return self._process(node)
 
 
+def _helper_insert_index(tree: ast.Module) -> int:
+    """Index at which the stub helper may legally be inserted.
+
+    ``from __future__ import ...`` must stay the first statement(s) of the
+    module (after an optional docstring), so we skip past both.
+    """
+    idx = 0
+    body = tree.body
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        idx = 1
+    while (
+        idx < len(body)
+        and isinstance(body[idx], ast.ImportFrom)
+        and body[idx].module == "__future__"
+    ):
+        idx += 1
+    return idx
+
+
 def strip_source(source: str, live: set[tuple[int, str]]) -> StripResult:
     """Return ``source`` with unused function bodies replaced by stubs.
 
@@ -117,7 +146,9 @@ def strip_source(source: str, live: set[tuple[int, str]]) -> StripResult:
     qualnames = _qualnames(tree)
     stripper = _Stripper(live, qualnames)
     new_tree = stripper.visit(tree)
+    helper = ast.parse(_STUB_HELPER).body
+    idx = _helper_insert_index(new_tree)
+    new_tree.body[idx:idx] = helper
     ast.fix_missing_locations(new_tree)
-    body = ast.unparse(new_tree)
-    out = _STUB_HELPER + "\n" + body + "\n"
+    out = ast.unparse(new_tree) + "\n"
     return StripResult(out, stripper.kept, stripper.stubbed)

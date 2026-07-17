@@ -27,28 +27,51 @@ tiny import hook. That's far more robust than serializing imported modules.
 ## Usage
 
 ```bash
-python -m pycell build \
-    --entry app.py \        # the program to bundle
-    --trace tests.py \      # workload that exercises it (your test suite)
-    -o dist/app_bundle.py
+# Trace a plain script workload:
+python -m pycell build --entry app.py --trace tests.py -o dist/app_bundle.py
+
+# Or trace a pytest session (test files & pytest itself are never bundled):
+python -m pycell build --entry app.py --trace-pytest "tests/ -q" -o dist/app_bundle.py
 
 python dist/app_bundle.py   # runs anywhere, no deps on disk
 ```
 
-If `--trace` is omitted, the entry script itself is run as the workload.
+If `--trace`/`--trace-pytest` is omitted, the entry script itself is run as
+the workload. Other flags: `--include-stdlib`, `--exclude name1,name2`,
+`--no-package-complete`.
 
-## Try the demo
+## Examples
+
+**Toy demo** (`examples/mathy_app`): a 10-function library of which the app
+uses 5 — the bundle keeps those 5 and stubs the rest. ~3 KB output.
 
 ```bash
 cd examples/mathy_app
-PYTHONPATH=../../src python -m pycell build --entry app.py --trace tests.py -o /tmp/app_bundle.py
-cd /tmp && python app_bundle.py     # `mathy` is nowhere on disk — still works
+PYTHONPATH=../../src python -m pycell build --entry app.py --trace tests.py -o /tmp/b.py
+cd /tmp && python b.py     # `mathy` is nowhere on disk — still works
 ```
 
-The `mathy` library has 10 functions; the app uses 5. The bundle keeps those 5
-(and their transitive helpers) and stubs the rest.
+**Real-world demo** (`examples/dateutil_app`): an app using
+[python-dateutil](https://pypi.org/project/python-dateutil/) from PyPI, traced
+via its pytest suite. 19 modules embedded (incl. `six`), 75 of 378 functions
+kept, ~53 KB single file.
 
-## Why granularity matters
+```bash
+cd examples/dateutil_app
+PYTHONPATH=../../src python -m pycell build --entry app.py \
+    --trace-pytest "test_app.py -q" -o /tmp/d.py
+python -S /tmp/d.py        # -S disables site-packages: dateutil comes from the bundle
+```
+
+## Package-complete mode
+
+For every embedded package, pycell also embeds its sibling `.py` files that
+were *never imported* during the trace — with **every** function stubbed. Lazy
+intra-package imports (`from . import x` inside a rarely-taken branch) then
+import fine and only fail if a stripped function is actually *called*, with a
+clear error naming the function. Disable with `--no-package-complete`.
+
+## Why function granularity
 
 pycell strips at **function granularity** — a function entered even once is kept
 *whole*. It deliberately does **not** strip individual branches inside a live
@@ -57,10 +80,10 @@ never did. Keeping whole function bodies is the safe boundary.
 
 The flip side is a hard contract: **your trace must cover every path the program
 runs at runtime.** If `main()` is only reachable at runtime and your tests never
-call it, it gets stubbed. (The demo's test suite explicitly covers `main()` for
+call it, it gets stubbed. (Both demo suites explicitly cover `main()` for
 exactly this reason.)
 
-## Known limitations (v1)
+## Known limitations
 
 These are inherent to the approach, not bugs:
 
@@ -72,13 +95,23 @@ These are inherent to the approach, not bugs:
 - **Same Python minor version + similar OS** is the supported scope. Bundles are
   source, so they're portable across that; OS-specific paths and platform code
   are your responsibility.
-- **Dynamic imports / `getattr` dispatch** that the trace never exercises will
-  be missing or stubbed. Coverage is everything.
-- A function referenced but never *called* during the trace (e.g. a callback
-  registered now and invoked later, outside the traced window) will be stubbed.
+- **Dynamic imports outside bundled packages** that the trace never exercises
+  will be missing. Within bundled packages, package-complete mode covers them.
+- A function only *referenced* during the trace (e.g. a callback registered but
+  invoked outside the traced window) will be stubbed.
+- **Non-`.py` data files** inside packages (templates, certificates, timezone
+  databases) are not embedded yet.
+
+## Development
+
+```bash
+pip install pytest python-dateutil       # dev deps for the full test suite
+PYTHONPATH=src python tests/test_roundtrip.py    # prints "roundtrip OK"
+```
+
+See `startfromhere.md` for project intent, progress log and roadmap.
 
 ## Status
 
-This is an experimental proof of concept — it works end-to-end for pure-Python
-dependencies on a matching interpreter. See `examples/mathy_app` for a runnable
-demonstration.
+Experimental proof of concept — works end-to-end for pure-Python dependencies
+(including real PyPI packages) on a matching interpreter.
