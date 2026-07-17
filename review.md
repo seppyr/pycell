@@ -1,4 +1,10 @@
-# Code review — pycell v1
+# Code review — pycell
+
+- **Part 1** reviews the initial import (v0.1.0).
+- **Part 2** (appended below) reviews the changes brought in by the second
+  version (v0.2.0) and updates the status of every Part 1 finding.
+
+# Part 1: review of v1 (v0.1.0)
 
 Scope: full review of the initial import (tracer, stripper, bundler, CLI, demo,
 tests, packaging). Verified on Python 3.11.15; the roundtrip test suite passes
@@ -193,3 +199,163 @@ it should be a documented, deliberate choice.
 4. Swap `marshal` for `json` in the bundle payload (§2.2); move the external
    scan into `TraceResult` (§2.1).
 5. Cleanups from §3 and the missing tests from §4.
+
+---
+
+# Part 2: review of v2 (v0.2.0)
+
+Scope: the delta between the v1 import and the second archive. Verified on
+Python 3.11.15: the extended roundtrip suite passes (mathy demo + a real
+`python-dateutil` bundle run under `python -S`), and both Part 1 repro cases
+were re-run against v2.
+
+**Overall verdict:** a strong iteration. The critical Part 1 bug is fixed
+correctly, a second v1 bug (which Part 1 *missed* — credit where due) was
+found and fixed via real-world testing, and the two new features
+(`--trace-pytest`, package-complete mode) are well-designed and move the tool
+from toy to plausibly useful. The main new risk is that the pytest path
+introduces several **silent exclusion heuristics** that can drop genuine
+application dependencies without any warning.
+
+## 7. What changed
+
+- **Fix:** decorator line-number mismatch (Part 1 §1.1).
+- **Fix:** stub helper no longer breaks modules using `from __future__
+  import` (a v1 bug Part 1 did not catch — the helper was blindly prepended
+  before the docstring/future imports, a guaranteed `SyntaxError`; now it is
+  AST-inserted after them).
+- **Feature:** `trace_pytest()` / `--trace-pytest` — trace a pytest session;
+  pytest is imported before the baseline snapshot so it self-excludes;
+  refuses to bundle from a failing test run (good hard-fail choice).
+- **Feature:** package-complete mode (default on) — never-imported sibling
+  `.py` files of embedded packages are bundled fully stubbed, so lazy
+  intra-package imports don't `ModuleNotFoundError`.
+- **CLI:** `--exclude`, `--no-package-complete` flags (addresses part of
+  Part 1 §3).
+- **Tests:** refactored into shared helpers; new real-world dateutil test
+  runs the bundle under `python -S` so leakage from site-packages is
+  impossible — a genuinely convincing isolation check.
+- **Docs:** README updated accurately; new `startfromhere.md` continuation
+  guide; new `examples/dateutil_app`; version bump to 0.2.0 with `dev`
+  extras.
+
+## 8. Verification of the fixes
+
+- **§1.1 decorator stubbing — FIXED, verified.** The exact Part 1 repro (a
+  library with `@deco` + a `functools.wraps` wrapper) now bundles with
+  `3 kept / 0 stubbed` and the bundle prints the right result.
+- **`__future__` helper bug — FIXED, verified** with a library whose
+  `__init__.py` starts with `from __future__ import annotations`.
+- Full suite: `roundtrip OK`, including 19 embedded modules / 75 of 378
+  functions kept for the dateutil bundle.
+
+## 9. New findings in v2
+
+### 9.1 `TEST_INFRA_EXCLUDES` can silently drop real app dependencies — HIGH
+
+In pytest mode the CLI unconditionally excludes `pygments`, `py`, `tomli`,
+`exceptiongroup`, etc. from the bundle. These are real runtime dependencies
+of real applications (a CLI that syntax-highlights output genuinely imports
+`pygments`). If the app needs one of them, the bundle builds cleanly and then
+dies with `ModuleNotFoundError` on the target. The baseline mechanism already
+excludes whatever pytest imported *before* tracing, so this list is mostly
+belt-and-braces — but when it does fire on an app dependency it is silent.
+
+**Fix:** warn (or error) when an excluded module contains live functions that
+were called from non-test code; at minimum print the exclusion in the build
+summary so the user can react with `--include`-style overrides.
+
+### 9.2 Test-module heuristic is silent — MEDIUM
+
+`_looks_like_test_module` drops anything whose top-level name looks test-ish
+(`test_*`, `tests`, `conftest`, `*_test`). Reasonable, but an application
+module legitimately named e.g. `tests` (it happens) vanishes without a trace:
+`report.skipped_tests` is collected and **never printed** — `summary()` still
+shows neither `skipped_stdlib` (Part 1 §3, unaddressed) nor the new
+`skipped_tests`. One extra summary line each would make both heuristics
+transparent.
+
+### 9.3 `TEST_INFRA_EXCLUDES` coupling lives in the CLI — MEDIUM
+
+`trace_pytest()` is public API (`pycell.trace_pytest`), but the test-infra
+excludes are only applied inside the CLI's `_build`. A programmatic caller
+doing `build_bundle(entry, trace_pytest(...), out)` gets pytest plugins
+bundled. Either apply the excludes inside `trace_pytest` (tag the
+`TraceResult`) or inside `build_bundle`, not in the argument-parsing layer.
+
+### 9.4 Decorator fix is CPython-version-sensitive — MEDIUM
+
+The fix assumes `co_firstlineno` equals the *first decorator's* line. That is
+true on 3.11 (verified) but it is an implementation detail that has shifted
+across CPython versions before. Cheap hardening: accept a match on **either**
+the decorator line or the `def` line. Also: there is no *explicit* regression
+test for the decorator case — it is only covered implicitly via dateutil, and
+that test soft-skips when pytest/dateutil aren't installed, so the one test
+guarding the former critical bug can silently not run. Add a small dedicated
+fixture (a decorated live function in the mathy demo would do).
+
+### 9.5 Package-complete mode: remaining sharp edges — LOW/informational
+
+The implementation is careful (nested subpackages handled, `__pycache__`
+pruned, unparseable files skipped, dedup via `seen_files`), but worth
+documenting:
+
+- Sibling modules' **module-level code still executes** on lazy import —
+  import-time side effects are preserved, and their own `import` statements
+  may reference third-party modules that were never traced and are therefore
+  *not* in the bundle → `ModuleNotFoundError` anyway, one level deeper.
+- `os.walk` descends into subdirectories that are **not packages** (no
+  `__init__.py`), embedding e.g. `pkg.scripts.helper` under a dotted name
+  that could never be imported normally. Harmless bloat, but skipping dirs
+  without `__init__.py` would be more faithful.
+- Fully-stubbed siblings inflate `functions stubbed` in the summary,
+  making the kept/stubbed ratio look more aggressive than the trace-driven
+  stripping actually was; consider reporting them separately.
+
+### 9.6 Smaller v2 items
+
+- `--trace` and `--trace-pytest` given together: `--trace-pytest` silently
+  wins. Make them mutually exclusive in argparse
+  (`add_mutually_exclusive_group`).
+- The dateutil test's dependency check `return`s on missing deps; under
+  pytest that counts as a *pass*, not a skip — use
+  `pytest.importorskip`/`pytest.skip` when running under pytest so the
+  suite's green can't mask a skipped real-world test.
+- `tests/test_roundtrip.py` still builds the mathy bundle twice and still
+  uses bare `open(out).read()` (Part 1 §4, unaddressed).
+- `startfromhere.md` §7 (session/infrastructure notes) is already stale: it
+  says `seppyr/pycell` is not in scope and names branch
+  `claude/loving-fermat-b3mpsb`; the current session is scoped to the repo
+  and works on `claude/upload-tar-gz-files-zwc1oc`. Update or trim §7 so the
+  "durable context" file doesn't mislead the next session.
+
+## 10. Status of Part 1 findings
+
+| Finding | Status in v2 |
+| --- | --- |
+| §1.1 decorated functions stubbed (critical) | **Fixed & verified** |
+| (unlisted v1 bug) stub helper vs `__future__` | **Fixed & verified** |
+| §1.2 no `__file__`/origin on bundled modules | Open — now documented in README/roadmap |
+| §1.3 pre-trace imports silently dropped | Open — now *deliberately leveraged* by `trace_pytest`, which is elegant, but the silent-drop risk for app deps remains (see §9.1) |
+| §1.4 entry not importable as a module | Open |
+| §2.1 `build_bundle` reads global `sys.modules` | Open (slightly more pressing now that programmatic `trace_pytest` exists) |
+| §2.2 `marshal` version coupling | Open |
+| §2.4 pre-existing threads invisible | Open |
+| §3 `iter_live` dead code | Open |
+| §3 `_qualnames` unused `in_function` | Open |
+| §3 helper always inserted | Open (but now harmless syntactically) |
+| §3 `summary()` omits skipped categories | Open — and now also omits `skipped_tests` |
+| §3 CLI `--exclude` missing | **Fixed** |
+| §4 duplicate builds / unclosed handles in tests | Open |
+| §4 decorator regression test | Partially — implicit via dateutil only (see §9.4) |
+
+## 11. Suggested priority for v3
+
+1. Make every silent exclusion loud (§9.1, §9.2): summary lines for
+   `skipped_stdlib`/`skipped_tests`, warning when an exclude had live
+   functions.
+2. Explicit decorator regression test + dual-line matching (§9.4).
+3. Move `TEST_INFRA_EXCLUDES` out of the CLI layer (§9.3).
+4. Then continue with the still-open Part 1 items in their original order
+   (§1.2 `__file__`, §1.3 warning, §1.4, §2.1, §2.2) — the
+   `startfromhere.md` roadmap already tracks most of these.
