@@ -32,21 +32,21 @@ def _qualnames(tree: ast.AST) -> dict[ast.AST, str]:
     """Compute a co_qualname-compatible qualified name for each function node."""
     names: dict[ast.AST, str] = {}
 
-    def visit(node: ast.AST, prefix: str, in_function: bool) -> None:
+    def visit(node: ast.AST, prefix: str) -> None:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 qual = f"{prefix}{child.name}"
                 names[child] = qual
                 # Nested defs live under "<locals>" to match CPython.
-                visit(child, f"{qual}.<locals>.", True)
+                visit(child, f"{qual}.<locals>.")
             elif isinstance(child, ast.ClassDef):
                 qual = f"{prefix}{child.name}"
                 # Class bodies do not introduce a "<locals>" segment.
-                visit(child, f"{qual}.", in_function)
+                visit(child, f"{qual}.")
             else:
-                visit(child, prefix, in_function)
+                visit(child, prefix)
 
-    visit(tree, "", False)
+    visit(tree, "")
     return names
 
 
@@ -93,12 +93,13 @@ class _Stripper(ast.NodeTransformer):
     def _process(self, node):  # noqa: ANN001
         self.generic_visit(node)  # descend first (handle nested defs)
         qual = self.qualnames.get(node, node.name)
-        # For decorated functions co_firstlineno points at the first decorator
-        # line, not the `def` line -- mirror that when matching the trace.
-        lineno = node.lineno
+        # On current CPython, co_firstlineno of a decorated function points at
+        # the first decorator line, not the `def` line -- but that has shifted
+        # between versions before, so accept a trace match on either line.
+        candidates = {node.lineno}
         if node.decorator_list:
-            lineno = min(d.lineno for d in node.decorator_list)
-        if (lineno, qual) in self.live:
+            candidates.add(min(d.lineno for d in node.decorator_list))
+        if any((lineno, qual) in self.live for lineno in candidates):
             self.kept += 1
             return node
         self.stubbed += 1
@@ -146,9 +147,10 @@ def strip_source(source: str, live: set[tuple[int, str]]) -> StripResult:
     qualnames = _qualnames(tree)
     stripper = _Stripper(live, qualnames)
     new_tree = stripper.visit(tree)
-    helper = ast.parse(_STUB_HELPER).body
-    idx = _helper_insert_index(new_tree)
-    new_tree.body[idx:idx] = helper
+    if stripper.stubbed:  # untouched modules don't need the helper
+        helper = ast.parse(_STUB_HELPER).body
+        idx = _helper_insert_index(new_tree)
+        new_tree.body[idx:idx] = helper
     ast.fix_missing_locations(new_tree)
     out = ast.unparse(new_tree) + "\n"
     return StripResult(out, stripper.kept, stripper.stubbed)

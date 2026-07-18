@@ -3,6 +3,8 @@
 - **Part 1** reviews the initial import (v0.1.0).
 - **Part 2** (appended below) reviews the changes brought in by the second
   version (v0.2.0) and updates the status of every Part 1 finding.
+- **Part 3** (at the end) is the resolution log for v0.3.0, which implemented
+  the open findings of Parts 1–2 in the §11 priority order.
 
 # Part 1: review of v1 (v0.1.0)
 
@@ -359,3 +361,38 @@ documenting:
 4. Then continue with the still-open Part 1 items in their original order
    (§1.2 `__file__`, §1.3 warning, §1.4, §2.1, §2.2) — the
    `startfromhere.md` roadmap already tracks most of these.
+
+---
+
+# Part 3: resolution log (v0.3.0)
+
+Implemented in the §11 priority order; every item verified by the extended
+roundtrip suite (5 tests, including two new regression tests) plus a manual
+check that the pre-trace-import warning fires.
+
+| Finding | Resolution |
+| --- | --- |
+| §9.1 excludes can silently drop app deps | Summary line `excluded despite live calls: ...` names every excluded package whose functions ran during the trace |
+| §9.2 test-module heuristic silent | `skipped test mods` and `skipped stdlib` summary lines added |
+| §9.3 excludes coupled to CLI | `trace_pytest()` tags `TraceResult.from_pytest`; `build_bundle` applies `TEST_INFRA_EXCLUDES` itself |
+| §9.4 decorator fix version-sensitive, untested | Stripper matches decorator line *or* `def` line; explicit always-running regression test added |
+| §9.5 package-complete sharp edges | Non-package subdirs no longer descended into; siblings reported separately (`+N package-complete stubs`); limitations documented |
+| §9.6 CLI flag conflict / soft-skip / stale docs | `--trace`/`--trace-pytest` mutually exclusive; dateutil test uses `pytest.skip` under pytest; `startfromhere.md` §7 rewritten |
+| §1.2 no `__file__` on bundled modules | Spec `origin` and `module.__file__` set to `<pycell:mod>`, covered by regression test |
+| §1.3 pre-trace imports silently dropped | Tracer records `baseline_files`; bundler WARNs with the module name and a fix hint (verified manually) |
+| §1.4 entry not importable as module | Entry also embedded under its module name when the trace imported it; new roundtrip test |
+| §2.1 `build_bundle` reads `sys.modules` | External detection now uses `TraceResult.nonpy_modules`, captured by the tracer |
+| §2.2 `marshal` version coupling | Bundle payload switched to `json` |
+| §2.4 pre-existing threads invisible | Documented in README limitations |
+| §3 `iter_live` dead code / unused `in_function` / helper always inserted / dead `makedirs` branch | All removed/fixed |
+| §3 `summary()` omits skipped categories | Fixed (see §9.1/§9.2 rows) |
+| §4 duplicate builds / unclosed handles | Builds cached per argument set; all reads context-managed |
+
+Additional hardening found during implementation: pycell's own frames (the
+`Tracer.__exit__` call event fires before the profiler is removed) are now
+filtered from the live set, and `_distutils_hack`-style `.pth` bootstrap
+hooks are exempt from the unbundled-live warning.
+
+Still open (unchanged from the roadmap): data-file embedding,
+`inspect.getsource` fidelity, C-extension preflight strategy, multi-run trace
+merging, stub telemetry mode, `--include-stdlib` testing, CI.

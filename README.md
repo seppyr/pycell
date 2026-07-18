@@ -17,9 +17,11 @@ takes the opposite approach: **observe** what really runs.
 2. **Strip.** Parse each dependency with `ast`. Any function never entered has
    its body replaced by a stub that raises if called. Signatures, decorators,
    class bodies and all module-level code are preserved verbatim.
-3. **Bundle.** Embed the stripped sources (compressed, `marshal` + `zlib` +
-   base64) into a single `.py`. A ~25-line in-memory `MetaPathFinder` serves
+3. **Bundle.** Embed the stripped sources (compressed, `json` + `zlib` +
+   base64) into a single `.py`. A ~30-line in-memory `MetaPathFinder` serves
    those sources at import time; the entry module then runs as `__main__`.
+   The build summary reports every skipped/excluded module category and warns
+   when live code could not be bundled — nothing is dropped silently.
 
 No `pickle`, no `dill`, no live-object serialization — just **source** plus a
 tiny import hook. That's far more robust than serializing imported modules.
@@ -99,8 +101,15 @@ These are inherent to the approach, not bugs:
   will be missing. Within bundled packages, package-complete mode covers them.
 - A function only *referenced* during the trace (e.g. a callback registered but
   invoked outside the traced window) will be stubbed.
-- **Non-`.py` data files** inside packages (templates, certificates, timezone
-  databases) are not embedded yet.
+- **Threads started before tracing begins** are invisible to the profiler
+  (`threading.setprofile` only affects new threads); their calls look dead.
+- **Modules imported before tracing starts** are not bundled — the build now
+  warns loudly when live code falls in this category, but the fix is on you:
+  import dependencies inside the traced workload.
+- Bundled modules get a synthetic `__file__` (`<pycell:modname>`), so plain
+  introspection works, but **path-relative data access** and
+  **non-`.py` data files** inside packages (templates, certificates, timezone
+  databases) do not work yet.
 
 ## Development
 

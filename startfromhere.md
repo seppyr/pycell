@@ -2,7 +2,7 @@
 
 > Everything a fresh session (human or AI) needs to pick this project up:
 > what it is, why, how it's built, what happened so far, and what to do next.
-> Last updated: 2026-06-13 (v0.2.0).
+> Last updated: 2026-07-18 (v0.3.0).
 
 ---
 
@@ -67,7 +67,15 @@ pycell/
   harness `__main__`, etc.).
 - Entry points: `trace_script(path)` (runpy), `trace_module(name)`,
   `trace_pytest(args)` (imports pytest *before* baseline so pytest lands in
-  baseline and is excluded; **refuses to bundle if pytest exits non-zero**).
+  baseline and is excluded; **refuses to bundle if pytest exits non-zero**;
+  tags the result `from_pytest=True` so the bundler applies
+  `TEST_INFRA_EXCLUDES` itself — the CLI no longer duplicates this).
+- `TraceResult` also carries `baseline_files` (file → module for pre-trace
+  imports), `nonpy_modules` (C extensions seen during the trace) and
+  `workload_file`, so the bundler never has to inspect `sys.modules` — trace
+  and build no longer need to share a process state contract.
+- pycell's own frames (e.g. `Tracer.__exit__`, whose call event fires before
+  the profiler is removed) are filtered out of the live set.
 
 ### stripper.py
 - `strip_source(source, live)` parses with `ast`, computes
@@ -93,11 +101,23 @@ pycell/
     directory and embed never-imported sibling `.py` files with *all*
     functions stubbed → lazy intra-package imports don't `ModuleNotFoundError`.
   - Non-`.py`-backed modules (C extensions) are reported in
-    `report.external` — the target interpreter must provide them.
-  - Entry script is stripped too and embedded as the `__main__` payload.
+    `report.external` — the target interpreter must provide them (detected
+    from `trace.nonpy_modules`, not `sys.modules`).
+  - Entry script is stripped too and embedded as the `__main__` payload; if
+    the trace imported it as a module (`import app` in tests), it is *also*
+    embedded under that module name so runtime imports of the entry work.
   - Output = `_RUNTIME` template: sources dict `{modname: (src, is_pkg)}`
-    → `marshal` → `zlib` → base64 blob + ~30-line `MetaPathFinder`/`Loader`
-    that `compile()`s sources on demand, then `exec`s the entry.
+    → `json` → `zlib` → base64 blob + ~30-line `MetaPathFinder`/`Loader`
+    that `compile()`s sources on demand, then `exec`s the entry. (`json`
+    replaced `marshal` in v0.3.0: marshal's format is interpreter-version
+    specific, json is not.) Bundled modules get a synthetic
+    `__file__`/`spec.origin` of `<pycell:modname>`.
+  - **Nothing is skipped silently**: the summary lists skipped stdlib/test
+    modules, names excluded packages whose functions ran during the trace
+    ("excluded despite live calls"), and WARNs about live functions in
+    modules that were imported before tracing started (the classic silent
+    failure of v0.1/v0.2). Package-complete stubs are counted separately
+    from trace-stripped modules.
 
 ### CLI
 ```
@@ -129,6 +149,21 @@ python -m pycell build --entry app.py [--trace tests.py | --trace-pytest "tests/
 - *Bug found & fixed:* decorated functions always stubbed (decorator lineno
   mismatch, see stripper notes above).
 
+**Session 3 (v0.3.0)** — worked through `review.md`'s open findings:
+- All silent exclusions made loud (summary lines + warnings, see bundler
+  notes above); package-complete stubs reported separately.
+- Decorator matching hardened: accepts the trace hit on the decorator line
+  *or* the `def` line (co_firstlineno behavior is CPython-version-sensitive),
+  plus an explicit always-running regression test (decorated + `__future__`).
+- `TEST_INFRA_EXCLUDES` moved out of the CLI into `build_bundle` via
+  `TraceResult.from_pytest`; `--trace`/`--trace-pytest` mutually exclusive.
+- Bundled modules get `__file__`/origin (`<pycell:mod>`); entry embeddable
+  as a module; external detection decoupled from `sys.modules`;
+  `marshal` → `json` payload; pre-trace-import warning implemented.
+- Cleanups: `iter_live` dead code removed, stub helper only inserted when
+  needed, package-complete no longer descends into non-package dirs, test
+  suite caches builds and skips properly under pytest.
+
 **Verification:** `PYTHONPATH=src python tests/test_roundtrip.py` → "roundtrip
 OK" (needs `pip install pytest python-dateutil` for the full suite; degrades
 gracefully without).
@@ -138,8 +173,8 @@ gracefully without).
 - C extensions → `external`, must exist on target. No fallback handling yet.
 - Package **data files** (templates, tz databases, certs) not embedded.
   `importlib.resources`/`__file__`-relative access inside bundles will fail.
-- `__file__` inside bundled modules is unset/synthetic (`<pycell:mod>`);
-  code relying on it breaks.
+- `__file__` inside bundled modules is synthetic (`<pycell:mod>`) since
+  v0.3.0: introspection works, path math on it does not.
 - Dynamic imports of modules *outside* any bundled package are invisible to
   the trace and will be missing.
 - Callbacks registered-but-not-invoked during trace get stubbed.
@@ -155,7 +190,8 @@ gracefully without).
 2. **Data file embedding**: embed package data files (base64) and serve them
    via a `get_data`-capable loader (`importlib.abc.ResourceReader`), so
    `importlib.resources` works inside bundles.
-3. **`__file__`/`__spec__` fidelity**: set sensible `__file__` values and test
+3. **`__file__`/`__spec__` fidelity**: ~~set sensible `__file__` values~~
+   (done in v0.3.0: synthetic `<pycell:mod>` origin). Still open: test
    stdlib-adjacent behaviors (`inspect.getsource` will fail today — decide
    whether to care).
 4. **C-extension strategy**: at minimum a preflight report ("bundle requires:
