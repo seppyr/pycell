@@ -208,8 +208,8 @@ gracefully without).
 7. **Stub telemetry mode**: `--stub-mode warn` where stubs log-and-return-None
    instead of raising, for soak-testing which stubs are actually hit.
 8. **Stdlib bundling** (`--include-stdlib`) is implemented but untested.
-9. Packaging polish: publish to PyPI? CI (GitHub Actions: run roundtrip on
-   3.11/3.12/3.13), ruff config.
+9. Packaging polish: publish to PyPI? ~~CI (GitHub Actions: run roundtrip on
+   3.11/3.12/3.13)~~ (done: `.github/workflows/ci.yml`), ruff config.
 
 ## 7. Session/infrastructure notes (for the next Claude session)
 
