@@ -177,19 +177,22 @@ gracefully without).
 
 ## 7. Session/infrastructure notes (for the next Claude session)
 
-- Remote sessions are scoped to `seppyr/lookingatviewer`; **`seppyr/pycell` is
-  NOT in scope** — `git push` and GitHub MCP both get access-denied for it.
-  The repo is world-readable, so `git clone https://github.com/seppyr/pycell`
-  works; pushing does not. Work is handed to the user as a git bundle +
-  tarball (`SendUserFile`); the user pushes from their machine:
-  `git fetch pycell.bundle claude/loving-fermat-b3mpsb:claude/loving-fermat-b3mpsb`.
-- The user could not find how to extend session scope to pycell. If a future
-  session IS scoped to pycell (started "from" that repo), just push normally.
+- Sessions started from `seppyr/pycell` have the repo in scope, and **pushing
+  works** since 2026-07-18, when the Claude GitHub app was granted write
+  access to the repo. If pushes return 403 (`Resource not accessible by
+  integration`) again, the app's "Contents: Read and write" permission at
+  github.com/settings/installations is the first place to check — that was
+  the cause both times it happened.
+- Current development branch: `claude/upload-tar-gz-files-zwc1oc`. History:
+  v1 was imported from a tarball as a clean baseline commit, v2 (this
+  version) applied on top; the earlier branch name
+  `claude/loving-fermat-b3mpsb` from the un-pushable session is obsolete.
+- `review.md` in the repo root holds a two-part code review (v1, plus the
+  v2 delta) with a status table of open findings — read it before picking
+  new work; it overlaps with and refines the §6 roadmap.
 - Containers are ephemeral: the local clone dies between sessions. This file
-  is the durable context. The environment had Python 3.11.15;
-  `pip install pytest python-dateutil` needed each session (dateutil was
-  pre-installed as a transitive system package).
-- Development branch used so far: `claude/loving-fermat-b3mpsb`.
+  is the durable context. The environment has Python 3.11.15;
+  `pip install pytest python-dateutil` is needed each session.
 
 ## 8. Quick-start for the next session
 
